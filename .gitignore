@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project rules (GEMINI.md Rule 4)
+.env.*
+!.env.example
+.venv/
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite*
+.DS_Store
+.idea/
+.vscode/
+.agents/
+.agent/
+traces/
+

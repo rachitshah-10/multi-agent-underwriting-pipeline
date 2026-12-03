@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multi-agent-underwriting-pipeline"
+version = "0.1.0"
+description = "Embedded Auto Insurance Point-of-Sale Multi-Agent Underwriting Pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=0.45.0",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: hits a real external model or resource (deselect with -m 'not slow')",
+    "eval: calls a paid LLM API; skipped when the API key is not set",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
