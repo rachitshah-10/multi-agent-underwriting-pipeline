@@ -13,6 +13,7 @@ from underwriting.bureau import BureauClient
 from underwriting.models.base import LLMModel
 from underwriting.models.pricing import calculate_cost_usd
 from underwriting.queue import MessageQueue
+from underwriting.resilience import RetryPolicy, StageExecutionError, execute_with_retry
 from underwriting.schemas import (
     EnrichmentRecord,
     IntakeRecord,
@@ -38,13 +39,15 @@ class UnderwritingPipeline:
         message_queue: MessageQueue,
         trace_store: TraceStore,
         clock: Callable[[], float] = time.perf_counter,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
-        """Inject model adapter, bureau client, persistent queue, trace store, and clock."""
+        """Inject model adapter, bureau client, persistent queue, trace store, and retry policy."""
         self._model = model
         self._bureau = bureau_client
         self._queue = message_queue
         self._traces = trace_store
         self._clock = clock
+        self._retry_policy = retry_policy or RetryPolicy()
 
     def run_intake_to_enrichment(self, raw_app: RawApplication) -> EnrichmentRecord:
         """Execute Stage 1 -> Queue -> Stage 2 handoff with structured tracing."""
@@ -65,84 +68,131 @@ class UnderwritingPipeline:
         return enrichment
 
     def run(self, raw_app: RawApplication) -> UnderwritingDecision:
-        """Execute all 4 stages via explicit queued message passing and full tracing."""
-        self.run_intake_to_enrichment(raw_app)
+        """Execute all 4 stages via queued message passing with retry-then-escalate handling."""
+        try:
+            self.run_intake_to_enrichment(raw_app)
 
-        dequeued_enrichment = self._queue.dequeue(TOPIC_ENRICHMENT_DONE, case_id=raw_app.case_id)
-        if dequeued_enrichment is None:
-            raise RuntimeError(f"Missing queued enrichment message for {raw_app.case_id}")
-        enrichment_envelope = json.loads(dequeued_enrichment.payload_json)
-        intake_msg = IntakeRecord.model_validate(enrichment_envelope["intake"])
-        enrichment_msg = EnrichmentRecord.model_validate(enrichment_envelope["enrichment"])
+            dequeued_enrichment = self._queue.dequeue(
+                TOPIC_ENRICHMENT_DONE, case_id=raw_app.case_id
+            )
+            if dequeued_enrichment is None:
+                raise RuntimeError(f"Missing queued enrichment message for {raw_app.case_id}")
+            enrichment_envelope = json.loads(dequeued_enrichment.payload_json)
+            intake_msg = IntakeRecord.model_validate(enrichment_envelope["intake"])
+            enrichment_msg = EnrichmentRecord.model_validate(enrichment_envelope["enrichment"])
 
-        risk = self._run_risk_stage(intake_msg, enrichment_msg)
-        risk_envelope = {
-            "intake": intake_msg.model_dump(),
-            "enrichment": enrichment_msg.model_dump(),
-            "risk": risk.model_dump(),
-        }
-        self._queue.enqueue(TOPIC_RISK_SCORED, raw_app.case_id, json.dumps(risk_envelope))
+            risk = self._run_risk_stage(intake_msg, enrichment_msg)
+            risk_envelope = {
+                "intake": intake_msg.model_dump(),
+                "enrichment": enrichment_msg.model_dump(),
+                "risk": risk.model_dump(),
+            }
+            self._queue.enqueue(TOPIC_RISK_SCORED, raw_app.case_id, json.dumps(risk_envelope))
 
-        dequeued_risk = self._queue.dequeue(TOPIC_RISK_SCORED, case_id=raw_app.case_id)
-        if dequeued_risk is None:
-            raise RuntimeError(f"Missing queued risk message for {raw_app.case_id}")
-        final_envelope = json.loads(dequeued_risk.payload_json)
-        risk_msg = RiskAssessment.model_validate(final_envelope["risk"])
+            dequeued_risk = self._queue.dequeue(TOPIC_RISK_SCORED, case_id=raw_app.case_id)
+            if dequeued_risk is None:
+                raise RuntimeError(f"Missing queued risk message for {raw_app.case_id}")
+            final_envelope = json.loads(dequeued_risk.payload_json)
+            risk_msg = RiskAssessment.model_validate(final_envelope["risk"])
 
-        decision = self._run_recommendation_stage(intake_msg, enrichment_msg, risk_msg)
+            decision = self._run_recommendation_stage(intake_msg, enrichment_msg, risk_msg)
+        except StageExecutionError as exc:
+            # Deterministic escalation: never crash and never silently approve/deny after failure
+            decision = UnderwritingDecision(
+                case_id=raw_app.case_id,
+                decision="REFER_TO_UNDERWRITER",
+                confidence=0.0,
+                customer_message=(
+                    "We could not complete your instant quote right now. "
+                    "A specialist underwriter has been notified and will follow up shortly."
+                ),
+                underwriter_notes=(
+                    f"Escalated after {exc.agent} failed following {exc.retries} retries: "
+                    f"{exc.cause}"
+                ),
+                policy_overrides=[
+                    f"Escalated to REFER_TO_UNDERWRITER due to {exc.agent} failure: {exc.cause}"
+                ],
+            )
         self._queue.enqueue(TOPIC_DECISION_READY, raw_app.case_id, decision.model_dump_json())
         return decision
 
-    def _run_intake_stage(self, raw_app: RawApplication) -> IntakeRecord:
-        """Run intake_agent and record its trace entry."""
+    def _run_stage(
+        self,
+        *,
+        case_id: str,
+        step: str,
+        agent: str,
+        topic: str,
+        input_payload: dict,
+        call: Callable,
+    ):
+        """Execute a single agent stage with retry tracking and guaranteed trace logging."""
         start = self._clock()
-        result = intake_agent(raw_app, self._model)
+        try:
+            result, retries = execute_with_retry(step, agent, call, self._retry_policy)
+        except StageExecutionError as exc:
+            duration_ms = (self._clock() - start) * 1000.0
+            self._record_trace(
+                case_id=case_id,
+                step=step,
+                agent=agent,
+                input_payload=input_payload,
+                output_payload=None,
+                duration_ms=duration_ms,
+                model_response=None,
+                queue_depth=self._queue.depth(topic),
+                retries=exc.retries,
+                error=str(exc.cause),
+            )
+            raise
+
         duration_ms = (self._clock() - start) * 1000.0
         self._record_trace(
+            case_id=case_id,
+            step=step,
+            agent=agent,
+            input_payload=input_payload,
+            output_payload=result.output.model_dump(),
+            duration_ms=duration_ms,
+            model_response=result.model_response,
+            queue_depth=self._queue.depth(topic),
+            retries=retries,
+        )
+        return result.output
+
+    def _run_intake_stage(self, raw_app: RawApplication) -> IntakeRecord:
+        """Run intake_agent with retry and trace recording."""
+        return self._run_stage(
             case_id=raw_app.case_id,
             step="intake",
             agent="intake_agent",
+            topic=TOPIC_INTAKE_DONE,
             input_payload=raw_app.model_dump(),
-            output_payload=result.output.model_dump(),
-            duration_ms=duration_ms,
-            model_response=result.model_response,
-            queue_depth=self._queue.depth(TOPIC_INTAKE_DONE),
+            call=lambda: intake_agent(raw_app, self._model),
         )
-        return result.output
 
     def _run_enrichment_stage(self, intake: IntakeRecord) -> EnrichmentRecord:
-        """Run enrichment_agent and record its trace entry."""
-        start = self._clock()
-        result = enrichment_agent(intake, self._bureau, self._model)
-        duration_ms = (self._clock() - start) * 1000.0
-        self._record_trace(
+        """Run enrichment_agent with retry and trace recording."""
+        return self._run_stage(
             case_id=intake.case_id,
             step="enrichment",
             agent="enrichment_agent",
+            topic=TOPIC_ENRICHMENT_DONE,
             input_payload=intake.model_dump(),
-            output_payload=result.output.model_dump(),
-            duration_ms=duration_ms,
-            model_response=result.model_response,
-            queue_depth=self._queue.depth(TOPIC_ENRICHMENT_DONE),
+            call=lambda: enrichment_agent(intake, self._bureau, self._model),
         )
-        return result.output
 
     def _run_risk_stage(self, intake: IntakeRecord, enrichment: EnrichmentRecord) -> RiskAssessment:
-        """Run risk_scoring_agent and record its trace entry."""
-        start = self._clock()
-        result = risk_scoring_agent(intake, enrichment, self._model)
-        duration_ms = (self._clock() - start) * 1000.0
-        self._record_trace(
+        """Run risk_scoring_agent with retry and trace recording."""
+        return self._run_stage(
             case_id=intake.case_id,
             step="risk_scoring",
             agent="risk_scoring_agent",
+            topic=TOPIC_RISK_SCORED,
             input_payload={"intake": intake.model_dump(), "enrichment": enrichment.model_dump()},
-            output_payload=result.output.model_dump(),
-            duration_ms=duration_ms,
-            model_response=result.model_response,
-            queue_depth=self._queue.depth(TOPIC_RISK_SCORED),
+            call=lambda: risk_scoring_agent(intake, enrichment, self._model),
         )
-        return result.output
 
     def _run_recommendation_stage(
         self,
@@ -150,25 +200,19 @@ class UnderwritingPipeline:
         enrichment: EnrichmentRecord,
         risk: RiskAssessment,
     ) -> UnderwritingDecision:
-        """Run recommendation_agent and record its trace entry."""
-        start = self._clock()
-        result = recommendation_agent(intake, enrichment, risk, self._model)
-        duration_ms = (self._clock() - start) * 1000.0
-        self._record_trace(
+        """Run recommendation_agent with retry and trace recording."""
+        return self._run_stage(
             case_id=intake.case_id,
             step="recommendation",
             agent="recommendation_agent",
+            topic=TOPIC_DECISION_READY,
             input_payload={
                 "intake": intake.model_dump(),
                 "enrichment": enrichment.model_dump(),
                 "risk": risk.model_dump(),
             },
-            output_payload=result.output.model_dump(),
-            duration_ms=duration_ms,
-            model_response=result.model_response,
-            queue_depth=self._queue.depth(TOPIC_DECISION_READY),
+            call=lambda: recommendation_agent(intake, enrichment, risk, self._model),
         )
-        return result.output
 
     def _record_trace(
         self,
