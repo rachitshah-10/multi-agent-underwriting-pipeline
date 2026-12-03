@@ -1,0 +1,54 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check src tests scripts
+
+      - name: Run fast AAA unit test suite
+        run: pytest -m "not slow" -v
+
+      - name: Run Part 5 failure handling demo
+        run: python scripts/run_failure_demo.py
+
+      - name: Run async concurrency load test smoke check
+        run: python scripts/run_load_test.py --requests 100 --concurrency 20
+
+      - name: Run live Azure Foundry tests when CI secret is configured
+        env:
+          AZURE_FOUNDRY_API_KEY: ${{ secrets.AZURE_FOUNDRY_API_KEY }}
+          AZURE_FOUNDRY_ENDPOINT: ${{ secrets.AZURE_FOUNDRY_ENDPOINT }}
+          AZURE_FOUNDRY_DEPLOYMENT: ${{ secrets.AZURE_FOUNDRY_DEPLOYMENT }}
+        run: pytest -m slow -v -rs
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify Docker container
+        run: |
+          docker build -t underwriting-pipeline .
+          docker run --rm underwriting-pipeline
