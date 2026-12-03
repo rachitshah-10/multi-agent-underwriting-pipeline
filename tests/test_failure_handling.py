@@ -99,7 +99,9 @@ def test_execute_with_retry_transient_timeout_recovers_on_second_attempt():
             raise TimeoutError("transient timeout")
         return "recovered"
 
-    value, _ = execute_with_retry("risk_scoring", "risk_scoring_agent", _flaky, _fast_retry_policy())
+    value, _ = execute_with_retry(
+        "risk_scoring", "risk_scoring_agent", _flaky, _fast_retry_policy()
+    )
 
     assert value == "recovered"
 
