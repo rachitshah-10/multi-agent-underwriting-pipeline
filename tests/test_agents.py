@@ -159,6 +159,33 @@ def test_intake_agent_invalid_json_raises_value_error():
         intake_agent(CLEAN_RAW_APP, model)
 
 
+def test_intake_agent_json_array_response_raises_value_error():
+    model = SimulatedLatencyModel(responder=lambda s, u: "[1, 2, 3]", latency_ms=0.0)
+
+    with pytest.raises(ValueError):
+        intake_agent(CLEAN_RAW_APP, model)
+
+
+# ---------- MockBureauClient ----------
+
+
+def test_mock_bureau_client_unknown_key_returns_clean_default_profile():
+    client = MockBureauClient()
+
+    result = client.lookup("UNKNOWN-VIN-999", "DL-UNKNOWN-999")
+
+    assert result.title_brand == "clean"
+
+
+def test_mock_bureau_client_custom_records_override_default_lookup():
+    custom = CLEAN_BUREAU.model_copy(update={"vehicle_value_usd": 99_000.0})
+    client = MockBureauClient(records={("VIN-CUSTOM", "DL-CUSTOM"): custom})
+
+    result = client.lookup("VIN-CUSTOM", "DL-CUSTOM")
+
+    assert result.vehicle_value_usd == pytest.approx(99_000.0)
+
+
 # ---------- enrichment_agent ----------
 
 

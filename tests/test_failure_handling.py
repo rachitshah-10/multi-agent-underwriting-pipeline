@@ -162,6 +162,14 @@ def test_execute_with_retry_does_not_retry_non_transient_value_error():
     assert attempts["count"] == 1
 
 
+def test_retry_policy_defaults_to_two_max_retries():
+    assert RetryPolicy().max_retries == 2
+
+
+def test_retry_policy_defaults_to_half_second_base_backoff():
+    assert RetryPolicy().base_backoff_s == pytest.approx(0.5)
+
+
 def test_retry_policy_rejects_negative_max_retries():
     with pytest.raises(ValueError):
         RetryPolicy(max_retries=-1, base_backoff_s=0.5)

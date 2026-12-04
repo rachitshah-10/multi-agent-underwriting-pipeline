@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -30,7 +31,7 @@ def test_sqlite_message_queue_enables_wal_journal_mode(tmp_path):
     db_path = tmp_path / "queue.db"
     SQLiteMessageQueue(db_path)
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
 
     assert mode.lower() == "wal"
@@ -104,7 +105,7 @@ def test_sqlite_trace_store_enables_wal_journal_mode(tmp_path):
     db_path = tmp_path / "traces.db"
     SQLiteTraceStore(db_path)
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
 
     assert mode.lower() == "wal"
@@ -132,3 +133,11 @@ def test_sqlite_trace_store_isolates_traces_by_case_id(tmp_path):
     store.record(SAMPLE_TRACE.model_copy(update={"case_id": "APP-TRACE-002"}))
 
     assert len(store.get_case_trace("APP-TRACE-001")) == 1
+
+
+def test_sqlite_trace_store_get_all_traces_returns_entries_across_cases(tmp_path):
+    store = SQLiteTraceStore(tmp_path / "traces.db")
+    store.record(SAMPLE_TRACE)
+    store.record(SAMPLE_TRACE.model_copy(update={"case_id": "APP-TRACE-002"}))
+
+    assert [e.case_id for e in store.get_all_traces()] == ["APP-TRACE-001", "APP-TRACE-002"]
