@@ -213,3 +213,55 @@ def test_policy_clean_approve_leaves_policy_overrides_empty():
     )
 
     assert result.policy_overrides == []
+
+
+# ---------- enforce_underwriting_policy: override consistency & unsupported deny ----------
+
+
+def test_policy_override_to_deny_replaces_contradictory_approve_customer_message():
+    llm = _make_llm_decision("APPROVE").model_copy(
+        update={"customer_message": "Great news - you're approved!"}
+    )
+    enrichment = _make_enrichment(license_status="suspended")
+
+    result = enforce_underwriting_policy(_make_intake(), enrichment, _make_risk(20), llm)
+
+    assert "approved" not in result.customer_message.lower()
+
+
+def test_policy_override_to_refer_replaces_contradictory_approve_customer_message():
+    llm = _make_llm_decision("APPROVE").model_copy(
+        update={"customer_message": "Great news - you're approved!"}
+    )
+    enrichment = _make_enrichment(vehicle_value_usd=82_000.0)
+
+    result = enforce_underwriting_policy(_make_intake(), enrichment, _make_risk(20), llm)
+
+    assert "approved" not in result.customer_message.lower()
+
+
+def test_policy_override_sets_deterministic_confidence_to_one():
+    llm = _make_llm_decision("APPROVE").model_copy(update={"confidence": 0.97})
+    enrichment = _make_enrichment(license_status="suspended")
+
+    result = enforce_underwriting_policy(_make_intake(), enrichment, _make_risk(20), llm)
+
+    assert result.confidence == pytest.approx(1.0)
+
+
+def test_policy_unsupported_llm_deny_on_clean_case_overrides_to_refer():
+    result = enforce_underwriting_policy(
+        _make_intake(), _make_enrichment(), _make_risk(20), _make_llm_decision("DENY")
+    )
+
+    assert result.decision == "REFER_TO_UNDERWRITER"
+
+
+def test_policy_unsupported_llm_deny_replaces_customer_message_with_review_notice():
+    llm = _make_llm_decision("DENY").model_copy(
+        update={"customer_message": "Your application has been denied."}
+    )
+
+    result = enforce_underwriting_policy(_make_intake(), _make_enrichment(), _make_risk(20), llm)
+
+    assert "underwriter" in result.customer_message.lower()
