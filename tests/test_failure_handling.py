@@ -290,3 +290,175 @@ def test_pipeline_transient_risk_timeout_logs_retry_count_on_recovery(tmp_path):
     ]
 
     assert risk_trace.retries == 1
+
+
+# ---------- UnderwritingPipeline: malformed LLM responses & escalation tracing ----------
+
+
+class _BadResponseModel:
+    def __init__(self, target_stage: str, bad_text: str) -> None:
+        """Return bad_text on target_stage prompts and valid JSON on all other stages."""
+        self._target_stage = target_stage
+        self._bad_text = bad_text
+        self.target_attempts = 0
+
+    def generate(self, system_prompt: str, user_prompt: str) -> ModelResponse:
+        """Route prompts and inject malformed output on the configured target stage."""
+        lower = system_prompt.lower()
+        if "intake specialist" in lower:
+            stage = "intake"
+            text = json.dumps(
+                {
+                    "intended_use": "commute",
+                    "aftermarket_mods": False,
+                    "unlisted_drivers_mentioned": False,
+                    "missing_fields": [],
+                    "intake_notes": "Clean intake.",
+                }
+            )
+        elif "enrichment specialist" in lower:
+            stage = "enrichment"
+            text = json.dumps(
+                {
+                    "material_discrepancy": False,
+                    "discrepancy_details": [],
+                    "enrichment_summary": "Clean bureau match.",
+                }
+            )
+        elif "risk scoring actuary" in lower:
+            stage = "risk_scoring"
+            text = json.dumps(
+                {
+                    "risk_score": 20,
+                    "risk_tier": "LOW",
+                    "risk_factors": ["Clean record"],
+                    "reasoning": "Low risk.",
+                }
+            )
+        else:
+            stage = "recommendation"
+            text = json.dumps(
+                {
+                    "decision": "APPROVE",
+                    "confidence": 0.95,
+                    "customer_message": "Approved!",
+                    "underwriter_notes": "Clean.",
+                }
+            )
+
+        if stage == self._target_stage:
+            self.target_attempts += 1
+            text = self._bad_text
+
+        return ModelResponse(
+            text=text,
+            input_tokens=50,
+            output_tokens=25,
+            model_name="simulated-model",
+            provider="simulated",
+            latency_ms=10.0,
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage", "bad_text"),
+    [
+        ("risk_scoring", "Sorry, I can't help with that."),
+        ("intake", "{}"),
+        (
+            "risk_scoring",
+            '{"risk_score": 150, "risk_tier": "EXTREME", "risk_factors": [], "reasoning": "x"}',
+        ),
+        ("risk_scoring", '{"risk_score": null, "risk_tier": "LOW", "reasoning": "x"}'),
+        ("enrichment", "not-json"),
+        ("recommendation", "{}"),
+    ],
+    ids=[
+        "risk_non_json",
+        "intake_missing_key",
+        "risk_validation_error",
+        "risk_type_error",
+        "enrichment_non_json",
+        "recommendation_missing_key",
+    ],
+)
+def test_pipeline_bad_llm_response_escalates_instead_of_crashing(tmp_path, stage, bad_text):
+    pipeline = UnderwritingPipeline(
+        model=_BadResponseModel(target_stage=stage, bad_text=bad_text),
+        bureau_client=MockBureauClient(),
+        message_queue=SQLiteMessageQueue(tmp_path / "queue.db"),
+        trace_store=SQLiteTraceStore(tmp_path / "traces.db"),
+        retry_policy=_fast_retry_policy(max_retries=2),
+    )
+
+    decision = pipeline.run(SAMPLE_APPLICATIONS[0])
+
+    assert decision.decision == "REFER_TO_UNDERWRITER"
+
+
+def test_pipeline_bad_llm_response_retries_before_escalating(tmp_path):
+    model = _BadResponseModel(target_stage="risk_scoring", bad_text="Sorry, I can't help.")
+    pipeline = UnderwritingPipeline(
+        model=model,
+        bureau_client=MockBureauClient(),
+        message_queue=SQLiteMessageQueue(tmp_path / "queue.db"),
+        trace_store=SQLiteTraceStore(tmp_path / "traces.db"),
+        retry_policy=_fast_retry_policy(max_retries=2),
+    )
+
+    pipeline.run(SAMPLE_APPLICATIONS[0])
+
+    assert model.target_attempts == 3
+
+
+def test_pipeline_bad_llm_response_logs_failed_stage_trace(tmp_path):
+    traces = SQLiteTraceStore(tmp_path / "traces.db")
+    pipeline = UnderwritingPipeline(
+        model=_BadResponseModel(target_stage="risk_scoring", bad_text="Sorry, I can't help."),
+        bureau_client=MockBureauClient(),
+        message_queue=SQLiteMessageQueue(tmp_path / "queue.db"),
+        trace_store=traces,
+        retry_policy=_fast_retry_policy(max_retries=2),
+    )
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    risk_trace = [t for t in traces.get_case_trace(app.case_id) if t.agent == "risk_scoring_agent"][
+        0
+    ]
+
+    assert risk_trace.error is not None
+
+
+def test_pipeline_escalation_records_dedicated_escalation_trace_step(tmp_path):
+    traces = SQLiteTraceStore(tmp_path / "traces.db")
+    pipeline = UnderwritingPipeline(
+        model=_TimeoutOnRiskModel(fail_risk_attempts=5),
+        bureau_client=MockBureauClient(),
+        message_queue=SQLiteMessageQueue(tmp_path / "queue.db"),
+        trace_store=traces,
+        retry_policy=_fast_retry_policy(max_retries=2),
+    )
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    steps = [t.step for t in traces.get_case_trace(app.case_id)]
+
+    assert steps[-1] == "escalation"
+
+
+def test_pipeline_escalation_trace_records_final_refer_decision(tmp_path):
+    traces = SQLiteTraceStore(tmp_path / "traces.db")
+    pipeline = UnderwritingPipeline(
+        model=_TimeoutOnRiskModel(fail_risk_attempts=5),
+        bureau_client=MockBureauClient(),
+        message_queue=SQLiteMessageQueue(tmp_path / "queue.db"),
+        trace_store=traces,
+        retry_policy=_fast_retry_policy(max_retries=2),
+    )
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    escalation = [t for t in traces.get_case_trace(app.case_id) if t.step == "escalation"][0]
+
+    assert (escalation.output_payload or {}).get("decision") == "REFER_TO_UNDERWRITER"

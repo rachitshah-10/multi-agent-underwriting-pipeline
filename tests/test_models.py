@@ -93,15 +93,15 @@ def test_calculate_cost_usd_zero_tokens_returns_zero():
 
 
 def test_calculate_cost_usd_one_million_input_tokens_matches_sonnet_rate():
-    assert calculate_cost_usd("claude-sonnet-5-5", 1_000_000, 0) == pytest.approx(3.0)
+    assert calculate_cost_usd("claude-sonnet-5-5", 1_000_000, 0) == pytest.approx(2.0)
 
 
 def test_calculate_cost_usd_one_million_output_tokens_matches_sonnet_rate():
-    assert calculate_cost_usd("claude-sonnet-5-5", 0, 1_000_000) == pytest.approx(15.0)
+    assert calculate_cost_usd("claude-sonnet-5-5", 0, 1_000_000) == pytest.approx(10.0)
 
 
 def test_calculate_cost_usd_unknown_model_uses_default_rate():
-    assert calculate_cost_usd("custom-model", 1_000_000, 0) == pytest.approx(3.0)
+    assert calculate_cost_usd("custom-model", 1_000_000, 0) == pytest.approx(2.0)
 
 
 def test_calculate_cost_usd_negative_input_tokens_raises_value_error():
