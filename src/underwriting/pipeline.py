@@ -13,7 +13,12 @@ from underwriting.bureau import BureauClient
 from underwriting.models.base import LLMModel
 from underwriting.models.pricing import calculate_cost_usd
 from underwriting.queue import MessageQueue
-from underwriting.resilience import RetryPolicy, StageExecutionError, execute_with_retry
+from underwriting.resilience import (
+    STAGE_RETRIABLE_ERRORS,
+    RetryPolicy,
+    StageExecutionError,
+    execute_with_retry,
+)
 from underwriting.schemas import (
     EnrichmentRecord,
     IntakeRecord,
@@ -119,6 +124,23 @@ class UnderwritingPipeline:
                     f"Escalated to REFER_TO_UNDERWRITER due to {exc.agent} failure: {exc.cause}"
                 ],
             )
+            self._record_trace(
+                case_id=raw_app.case_id,
+                step="escalation",
+                agent="escalation_handler",
+                input_payload={
+                    "failed_step": exc.step,
+                    "failed_agent": exc.agent,
+                    "retries": exc.retries,
+                    "cause": str(exc.cause),
+                },
+                output_payload=decision.model_dump(),
+                duration_ms=0.0,
+                model_response=None,
+                queue_depth=self._queue.depth(TOPIC_DECISION_READY),
+                retries=exc.retries,
+                error=str(exc.cause),
+            )
         self._queue.enqueue(TOPIC_DECISION_READY, raw_app.case_id, decision.model_dump_json())
         return decision
 
@@ -142,7 +164,13 @@ class UnderwritingPipeline:
         """Execute a single agent stage with retry tracking and guaranteed trace logging."""
         start = self._clock()
         try:
-            result, retries = execute_with_retry(step, agent, call, self._retry_policy)
+            result, retries = execute_with_retry(
+                step,
+                agent,
+                call,
+                self._retry_policy,
+                retriable_errors=STAGE_RETRIABLE_ERRORS,
+            )
         except StageExecutionError as exc:
             duration_ms = (self._clock() - start) * 1000.0
             self._record_trace(
