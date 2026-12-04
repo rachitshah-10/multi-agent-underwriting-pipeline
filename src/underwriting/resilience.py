@@ -3,10 +3,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar
 
+from pydantic import ValidationError
+
 from underwriting.models.base import ModelUnavailable
 
 T = TypeVar("T")
-RETRIABLE_ERRORS = (TimeoutError, ModelUnavailable)
+RETRIABLE_ERRORS: tuple[type[Exception], ...] = (TimeoutError, ModelUnavailable)
+MALFORMED_RESPONSE_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    KeyError,
+    TypeError,
+    ValidationError,
+)
+STAGE_RETRIABLE_ERRORS: tuple[type[Exception], ...] = (
+    RETRIABLE_ERRORS + MALFORMED_RESPONSE_ERRORS
+)
 
 
 @dataclass(frozen=True)
@@ -42,13 +53,14 @@ def execute_with_retry(
     agent: str,
     fn: Callable[[], T],
     policy: RetryPolicy,
+    retriable_errors: tuple[type[Exception], ...] = RETRIABLE_ERRORS,
 ) -> tuple[T, int]:
-    """Run fn with exponential backoff on transient errors, returning (result, retries)."""
+    """Run fn with exponential backoff on retriable errors, returning (result, retries)."""
     attempt = 0
     while True:
         try:
             return fn(), attempt
-        except RETRIABLE_ERRORS as exc:
+        except retriable_errors as exc:
             if attempt >= policy.max_retries:
                 raise StageExecutionError(
                     step=step, agent=agent, retries=attempt, cause=exc

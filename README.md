@@ -15,8 +15,8 @@ A 4-agent insurance underwriting pipeline for **Embedded Auto Insurance at Point
   - Hard `REFER_TO_UNDERWRITER` when `41 <= risk_score <= 74`, `vehicle_value_usd > 75_000.0`, `material_discrepancy == True`, or `missing_fields` is non-empty (blocking LLM `APPROVE`).
   - `APPROVE` permitted only when `risk_score <= 40` and no deny or referral triggers fire.
 - **Failure Handling & Idempotency (`src/underwriting/resilience.py` & `src/underwriting/pipeline.py`, verified in `tests/test_failure_handling.py` & `tests/test_pipeline.py`):**
-  - Retries transient `TimeoutError` / `ModelUnavailable` with exponential backoff (`max_retries=2`, `base_backoff_s * 2**attempt`).
-  - When retries are exhausted, logs the retry count and error in `SQLiteTraceStore`, skips downstream `recommendation_agent`, and deterministically escalates to `REFER_TO_UNDERWRITER`.
+  - Retries transient errors (`TimeoutError`, `ModelUnavailable`) and malformed LLM responses (`ValueError`, `KeyError`, `TypeError`, `ValidationError`) with exponential backoff (`max_retries=2`, `base_backoff_s * 2**attempt`).
+  - When retries are exhausted, logs the failed stage's retry count and error plus a dedicated `step="escalation"` (`agent="escalation_handler"`) trace entry in `SQLiteTraceStore`, skips downstream agents, and deterministically escalates to `REFER_TO_UNDERWRITER`.
   - Repeat `run()` calls with an already-finalized `case_id` return the persisted immutable decision without invoking any LLM or duplicating queued messages.
 
 ## Quickstart
@@ -31,7 +31,7 @@ cp .env.example .env  # add your Azure Foundry API key
 ### Run Tests & Linter
 ```bash
 ruff check src tests scripts
-pytest -m "not slow" -v      # 93 fast AAA unit/boundary/adversarial tests
+pytest -m "not slow" -v      # 106 fast AAA unit/boundary/adversarial tests
 pytest -m slow -v -rs        # 6 live Azure Foundry tests (requires API key in .env)
 ```
 
@@ -49,4 +49,4 @@ docker run --rm underwriting-pipeline
 ```
 
 ## Cost & Latency Summary
-See [COST_LATENCY_ANALYSIS.md](COST_LATENCY_ANALYSIS.md) for the full live Azure Foundry breakdown across all 3 mock applications (average **8.4s** total latency, **\$0.027 / case**).
+See [COST_LATENCY_ANALYSIS.md](COST_LATENCY_ANALYSIS.md) for the full live Azure Foundry breakdown across all 3 mock applications (average **8.4s** total latency, **\$0.0178 / case** at \$2/\$10 per 1M tokens).
