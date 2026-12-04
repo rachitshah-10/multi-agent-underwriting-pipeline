@@ -221,6 +221,104 @@ def test_pipeline_repeat_case_id_does_not_duplicate_queue_messages(tmp_path):
     assert len(queue.all_messages(app.case_id)) == 4
 
 
+# ---------- UnderwritingPipeline: trace content verification ----------
+
+
+def _make_billed_pipeline(tmp_path, clock=None):
+    """Build a pipeline using claude-sonnet-5-5 model naming so USD cost is non-zero."""
+    base_model = _make_routing_model()
+    billed_model = SimulatedLatencyModel(
+        responder=base_model._responder,
+        latency_ms=0.0,
+        model_name="claude-sonnet-5-5",
+        sleeper=lambda _: None,
+    )
+    queue = SQLiteMessageQueue(tmp_path / "queue.db")
+    traces = SQLiteTraceStore(tmp_path / "traces.db")
+    kwargs = {"clock": clock} if clock is not None else {}
+    pipeline = UnderwritingPipeline(
+        model=billed_model,
+        bureau_client=MockBureauClient(),
+        message_queue=queue,
+        trace_store=traces,
+        **kwargs,
+    )
+    return pipeline, traces
+
+
+def test_pipeline_trace_records_positive_input_tokens_per_stage(tmp_path):
+    pipeline, _, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert all(entry.input_tokens > 0 for entry in entries)
+
+
+def test_pipeline_trace_records_positive_output_tokens_per_stage(tmp_path):
+    pipeline, _, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert all(entry.output_tokens > 0 for entry in entries)
+
+
+def test_pipeline_trace_records_total_tokens_matching_input_plus_output(tmp_path):
+    pipeline, _, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert all(entry.total_tokens == entry.input_tokens + entry.output_tokens for entry in entries)
+
+
+def test_pipeline_trace_records_non_empty_input_payload_for_every_stage(tmp_path):
+    pipeline, _, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert all(bool(entry.input_payload) for entry in entries)
+
+
+def test_pipeline_trace_records_non_empty_output_payload_for_every_stage(tmp_path):
+    pipeline, _, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert [
+        (entry.output_payload or {}).get("case_id") for entry in entries
+    ] == [app.case_id] * 4
+
+
+def test_pipeline_trace_records_duration_ms_from_injected_clock(tmp_path):
+    ticks = iter([1.0, 1.2, 2.0, 2.3, 3.0, 3.4, 4.0, 4.5])
+    pipeline, traces = _make_billed_pipeline(tmp_path, clock=lambda: next(ticks))
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    durations = [entry.duration_ms for entry in traces.get_case_trace(app.case_id)]
+
+    assert durations == pytest.approx([200.0, 300.0, 400.0, 500.0])
+
+
+def test_pipeline_trace_records_positive_cost_usd_for_billed_model(tmp_path):
+    pipeline, traces = _make_billed_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+
+    pipeline.run(app)
+    entries = traces.get_case_trace(app.case_id)
+
+    assert all(entry.cost_usd > 0.0 for entry in entries)
+
+
 # ---------- analytics: cost & latency SLA boundaries ----------
 
 

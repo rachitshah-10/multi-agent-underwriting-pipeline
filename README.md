@@ -31,7 +31,7 @@ cp .env.example .env  # add your Azure Foundry API key
 ### Run Tests & Linter
 ```bash
 ruff check src tests scripts
-pytest -m "not slow" -v      # 111 fast AAA unit/boundary/adversarial tests
+pytest -m "not slow" -v      # 124 fast AAA unit/boundary/adversarial tests
 pytest -m slow -v -rs        # 6 live Azure Foundry tests (requires API key in .env)
 ```
 
