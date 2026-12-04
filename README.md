@@ -13,7 +13,7 @@ A 4-agent insurance underwriting pipeline for **Embedded Auto Insurance at Point
 - **Deterministic Policy Guardrails (`src/underwriting/policy.py`, verified in `tests/test_policy.py` & `tests/test_agents.py`):**
   - Hard `DENY` when `risk_score >= 75`, `license_status == "suspended"`, `dui_count_5yr >= 1`, or `title_brand == "salvage"`.
   - Hard `REFER_TO_UNDERWRITER` when `41 <= risk_score <= 74`, `vehicle_value_usd > 75_000.0`, `material_discrepancy == True`, or `missing_fields` is non-empty (blocking LLM `APPROVE`).
-  - `APPROVE` permitted only when `risk_score <= 40` and no deny or referral triggers fire.
+  - `APPROVE` permitted only when `risk_score <= 40` and no deny or referral triggers fire; unsupported LLM `DENY` without a hard deny trigger is routed to `REFER_TO_UNDERWRITER`, and any override replaces `customer_message` and sets `confidence = 1.0` for self-consistency.
 - **Failure Handling & Idempotency (`src/underwriting/resilience.py` & `src/underwriting/pipeline.py`, verified in `tests/test_failure_handling.py` & `tests/test_pipeline.py`):**
   - Retries transient errors (`TimeoutError`, `ModelUnavailable`) and malformed LLM responses (`ValueError`, `KeyError`, `TypeError`, `ValidationError`) with exponential backoff (`max_retries=2`, `base_backoff_s * 2**attempt`).
   - When retries are exhausted, logs the failed stage's retry count and error plus a dedicated `step="escalation"` (`agent="escalation_handler"`) trace entry in `SQLiteTraceStore`, skips downstream agents, and deterministically escalates to `REFER_TO_UNDERWRITER`.
@@ -31,7 +31,7 @@ cp .env.example .env  # add your Azure Foundry API key
 ### Run Tests & Linter
 ```bash
 ruff check src tests scripts
-pytest -m "not slow" -v      # 106 fast AAA unit/boundary/adversarial tests
+pytest -m "not slow" -v      # 111 fast AAA unit/boundary/adversarial tests
 pytest -m slow -v -rs        # 6 live Azure Foundry tests (requires API key in .env)
 ```
 
