@@ -189,6 +189,38 @@ def test_pipeline_persists_four_immutable_queue_messages_per_case(tmp_path):
     ]
 
 
+class _ExplodingModel:
+    def generate(self, system_prompt: str, user_prompt: str):
+        """Fail immediately if a repeat case_id invokes any LLM."""
+        raise AssertionError("LLM must not be called for an already-finalized case_id")
+
+
+def test_pipeline_repeat_case_id_returns_prior_decision_without_calling_model(tmp_path):
+    pipeline, queue, traces = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+    first_decision = pipeline.run(app)
+    replay_pipeline = UnderwritingPipeline(
+        model=_ExplodingModel(),
+        bureau_client=MockBureauClient(),
+        message_queue=queue,
+        trace_store=traces,
+    )
+
+    second_decision = replay_pipeline.run(app)
+
+    assert second_decision == first_decision
+
+
+def test_pipeline_repeat_case_id_does_not_duplicate_queue_messages(tmp_path):
+    pipeline, queue, _ = _make_pipeline(tmp_path)
+    app = SAMPLE_APPLICATIONS[0]
+    pipeline.run(app)
+
+    pipeline.run(app)
+
+    assert len(queue.all_messages(app.case_id)) == 4
+
+
 # ---------- analytics: cost & latency SLA boundaries ----------
 
 

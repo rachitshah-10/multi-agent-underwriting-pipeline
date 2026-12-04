@@ -68,6 +68,7 @@ def percentile(values: list[float], pct: float) -> float:
 def _build_load_model(simulated_latency_ms: float) -> SimulatedLatencyModel:
     """Build a deterministic multi-stage model adapter for high-concurrency load tests."""
     def _respond(system_prompt: str, user_prompt: str) -> str:
+        """Route load-test prompts by stage and return deterministic JSON."""
         lower = system_prompt.lower()
         data = json.loads(user_prompt)
 
@@ -165,6 +166,7 @@ async def run_async_load_test(
     max_queue_depth = 0
 
     async def _worker(idx: int) -> None:
+        """Execute one checkout application under the concurrency semaphore."""
         nonlocal succeeded, failed, context_bleed_count, max_queue_depth
         app, expected_decision = _generate_case(idx)
         async with semaphore:

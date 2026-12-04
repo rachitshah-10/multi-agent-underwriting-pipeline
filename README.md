@@ -14,9 +14,10 @@ A 4-agent insurance underwriting pipeline for **Embedded Auto Insurance at Point
   - Hard `DENY` when `risk_score >= 75`, `license_status == "suspended"`, `dui_count_5yr >= 1`, or `title_brand == "salvage"`.
   - Hard `REFER_TO_UNDERWRITER` when `41 <= risk_score <= 74`, `vehicle_value_usd > 75_000.0`, `material_discrepancy == True`, or `missing_fields` is non-empty (blocking LLM `APPROVE`).
   - `APPROVE` permitted only when `risk_score <= 40` and no deny or referral triggers fire.
-- **Failure Handling (`src/underwriting/resilience.py` & `src/underwriting/pipeline.py`, verified in `tests/test_failure_handling.py`):**
+- **Failure Handling & Idempotency (`src/underwriting/resilience.py` & `src/underwriting/pipeline.py`, verified in `tests/test_failure_handling.py` & `tests/test_pipeline.py`):**
   - Retries transient `TimeoutError` / `ModelUnavailable` with exponential backoff (`max_retries=2`, `base_backoff_s * 2**attempt`).
   - When retries are exhausted, logs the retry count and error in `SQLiteTraceStore`, skips downstream `recommendation_agent`, and deterministically escalates to `REFER_TO_UNDERWRITER`.
+  - Repeat `run()` calls with an already-finalized `case_id` return the persisted immutable decision without invoking any LLM or duplicating queued messages.
 
 ## Quickstart
 

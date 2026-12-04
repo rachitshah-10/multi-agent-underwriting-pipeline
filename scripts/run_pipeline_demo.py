@@ -50,6 +50,8 @@ def main() -> None:
                 f"tokens={step.total_tokens:4d} ({tok_info}) | "
                 f"cost=${step.cost_usd:.6f}"
             )
+            print(f"    INPUT : {json.dumps(step.input_payload)}")
+            print(f"    OUTPUT: {json.dumps(step.output_payload)}")
         print(
             f"  TOTAL: {summary.total_duration_ms:.1f} ms | "
             f"tokens={summary.total_tokens} | cost=${summary.total_cost_usd:.6f} | "

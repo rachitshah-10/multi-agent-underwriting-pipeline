@@ -69,6 +69,11 @@ class UnderwritingPipeline:
 
     def run(self, raw_app: RawApplication) -> UnderwritingDecision:
         """Execute all 4 stages via queued message passing with retry-then-escalate handling."""
+        # Idempotency guard: return finalized decision for duplicate case_id without side effects
+        existing = self._find_existing_decision(raw_app.case_id)
+        if existing is not None:
+            return existing
+
         try:
             self.run_intake_to_enrichment(raw_app)
 
@@ -116,6 +121,13 @@ class UnderwritingPipeline:
             )
         self._queue.enqueue(TOPIC_DECISION_READY, raw_app.case_id, decision.model_dump_json())
         return decision
+
+    def _find_existing_decision(self, case_id: str) -> UnderwritingDecision | None:
+        """Return an already-finalized decision for case_id if present in the message queue."""
+        for message in self._queue.all_messages(case_id):
+            if message.topic == TOPIC_DECISION_READY:
+                return UnderwritingDecision.model_validate_json(message.payload_json)
+        return None
 
     def _run_stage(
         self,

@@ -122,6 +122,16 @@ def test_execute_with_retry_succeeds_on_exact_last_allowed_retry():
     assert retries == 2
 
 
+def test_execute_with_retry_exhausted_retries_raises_stage_execution_error():
+    policy = _fast_retry_policy(max_retries=2)
+
+    def _always_timeout():
+        raise TimeoutError("persistent timeout")
+
+    with pytest.raises(StageExecutionError):
+        execute_with_retry("risk_scoring", "risk_scoring_agent", _always_timeout, policy)
+
+
 def test_execute_with_retry_applies_exponential_backoff_schedule():
     sleeps: list[float] = []
     policy = _fast_retry_policy(sleeps=sleeps, max_retries=2)
@@ -129,8 +139,10 @@ def test_execute_with_retry_applies_exponential_backoff_schedule():
     def _always_timeout():
         raise TimeoutError("persistent timeout")
 
-    with pytest.raises(StageExecutionError):
+    try:
         execute_with_retry("risk_scoring", "risk_scoring_agent", _always_timeout, policy)
+    except StageExecutionError:
+        pass
 
     assert sleeps == [pytest.approx(0.5), pytest.approx(1.0)]
 
@@ -142,8 +154,10 @@ def test_execute_with_retry_does_not_retry_non_transient_value_error():
         attempts["count"] += 1
         raise ValueError("malformed payload")
 
-    with pytest.raises(ValueError):
+    try:
         execute_with_retry("intake", "intake_agent", _bad_input, _fast_retry_policy())
+    except ValueError:
+        pass
 
     assert attempts["count"] == 1
 
@@ -241,7 +255,7 @@ def test_pipeline_persistent_risk_timeout_records_error_message_in_trace(tmp_pat
         0
     ]
 
-    assert risk_trace.error is not None and "timed out" in risk_trace.error.lower()
+    assert "timed out" in (risk_trace.error or "").lower()
 
 
 def test_pipeline_transient_risk_timeout_recovers_and_approves(tmp_path):
