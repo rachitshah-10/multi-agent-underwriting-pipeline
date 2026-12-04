@@ -51,7 +51,7 @@ def test_sqlite_message_queue_dequeue_returns_enqueued_payload_fifo(tmp_path):
 
     msg = queue.dequeue("intake_done")
 
-    assert msg is not None and msg.payload_json == '{"seq": 1}'
+    assert getattr(msg, "payload_json", None) == '{"seq": 1}'
 
 
 def test_sqlite_message_queue_dequeue_decrements_unconsumed_depth(tmp_path):
@@ -78,7 +78,7 @@ def test_sqlite_message_queue_dequeue_by_case_id_returns_matching_case_only(tmp_
 
     msg = queue.dequeue("intake_done", case_id="CASE-B")
 
-    assert msg is not None and msg.payload_json == '{"owner": "B"}'
+    assert getattr(msg, "payload_json", None) == '{"owner": "B"}'
 
 
 def test_sqlite_message_queue_preserves_immutable_row_after_dequeue(tmp_path):
